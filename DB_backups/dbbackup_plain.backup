@@ -1,0 +1,1734 @@
+--
+-- PostgreSQL database dump
+--
+
+-- Dumped from database version 17.5
+-- Dumped by pg_dump version 17.5
+
+-- Started on 2025-11-14 01:30:10
+
+SET statement_timeout = 0;
+SET lock_timeout = 0;
+SET idle_in_transaction_session_timeout = 0;
+SET transaction_timeout = 0;
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+SELECT pg_catalog.set_config('search_path', '', false);
+SET check_function_bodies = false;
+SET xmloption = content;
+SET client_min_messages = warning;
+SET row_security = off;
+
+--
+-- TOC entry 251 (class 1255 OID 65857)
+-- Name: check_group_capacity(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.check_group_capacity() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    current_student_count INTEGER;
+    max_students INTEGER;
+BEGIN
+    -- Получаем максимальное количество студентов в группе
+    SELECT g.max_students INTO max_students
+    FROM public."Group" g
+    WHERE g.group_id = NEW.group_id;
+
+    -- Считаем текущее количество студентов в группе
+    SELECT COUNT(*) INTO current_student_count
+    FROM public."user_group" ug
+    WHERE ug.group_id = NEW.group_id;
+
+    -- Проверяем, не превышает ли текущее количество лимит
+    IF current_student_count > max_students THEN
+        RAISE EXCEPTION 'Невозможно добавить пользователя: группа заполнена (max_students = %)', max_students;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION public.check_group_capacity() OWNER TO postgres;
+
+--
+-- TOC entry 252 (class 1255 OID 74986)
+-- Name: check_schedule_dependence(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.check_schedule_dependence() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NEW.dependence IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM public."Schedule" WHERE schedule_id = NEW.dependence) THEN
+            RAISE EXCEPTION 'dependence ссылается на несуществующий schedule_id: %', NEW.dependence;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION public.check_schedule_dependence() OWNER TO postgres;
+
+--
+-- TOC entry 264 (class 1255 OID 99572)
+-- Name: prevent_teacher_group_modification(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.prevent_teacher_group_modification() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    active_count INTEGER;
+BEGIN
+    -- Считаем количество активных расписаний
+    SELECT COUNT(*) INTO active_count
+    FROM public."Schedule" s
+    WHERE s.teacher_id = OLD.teacher_id
+      AND s.group_id = OLD.group_id
+      AND s.active = 'активно';  -- Учитываем только активные
+
+    -- Если есть хотя бы одно активное расписание — блокируем
+    IF active_count > 0 THEN
+        RAISE EXCEPTION 'Нельзя удалить или изменить преподавателя из группы — существуют активные занятия в расписании';
+    END IF;
+
+    RETURN OLD;
+END;
+$$;
+
+
+ALTER FUNCTION public.prevent_teacher_group_modification() OWNER TO postgres;
+
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- TOC entry 217 (class 1259 OID 65859)
+-- Name: Attendance; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."Attendance" (
+    attendance_id integer NOT NULL,
+    student_id integer NOT NULL,
+    lesson_id integer NOT NULL,
+    status character varying(20) NOT NULL,
+    comment character varying(100),
+    CONSTRAINT "Attendance_status_check" CHECK (((status)::text = ANY (ARRAY[('присутствовал'::character varying)::text, ('отсутствовал'::character varying)::text, ('опоздал'::character varying)::text, ('уважительная причина'::character varying)::text])))
+);
+
+
+ALTER TABLE public."Attendance" OWNER TO postgres;
+
+--
+-- TOC entry 218 (class 1259 OID 65863)
+-- Name: Attendance_attendance_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."Attendance_attendance_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."Attendance_attendance_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5025 (class 0 OID 0)
+-- Dependencies: 218
+-- Name: Attendance_attendance_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."Attendance_attendance_id_seq" OWNED BY public."Attendance".attendance_id;
+
+
+--
+-- TOC entry 219 (class 1259 OID 65864)
+-- Name: Booking; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."Booking" (
+    booking_id integer NOT NULL,
+    user_id integer NOT NULL,
+    lesson_id integer NOT NULL,
+    status character varying(255) NOT NULL
+);
+
+
+ALTER TABLE public."Booking" OWNER TO postgres;
+
+--
+-- TOC entry 220 (class 1259 OID 65867)
+-- Name: Booking_booking_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."Booking_booking_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."Booking_booking_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5026 (class 0 OID 0)
+-- Dependencies: 220
+-- Name: Booking_booking_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."Booking_booking_id_seq" OWNED BY public."Booking".booking_id;
+
+
+--
+-- TOC entry 221 (class 1259 OID 65868)
+-- Name: Course; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."Course" (
+    course_id integer NOT NULL,
+    title character varying(255) NOT NULL,
+    description character varying(255),
+    status character varying(20) NOT NULL,
+    duration character varying(50),
+    price integer DEFAULT 0,
+    lessons_per_week integer DEFAULT 1,
+    CONSTRAINT "Course_lessons_per_week_check" CHECK ((lessons_per_week >= 0)),
+    CONSTRAINT "Course_price_check" CHECK ((price >= 0)),
+    CONSTRAINT course_status_check CHECK (((status)::text = ANY (ARRAY[('активен'::character varying)::text, ('в архиве'::character varying)::text])))
+);
+
+
+ALTER TABLE public."Course" OWNER TO postgres;
+
+--
+-- TOC entry 222 (class 1259 OID 65878)
+-- Name: Course_course_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."Course_course_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."Course_course_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5027 (class 0 OID 0)
+-- Dependencies: 222
+-- Name: Course_course_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."Course_course_id_seq" OWNED BY public."Course".course_id;
+
+
+--
+-- TOC entry 223 (class 1259 OID 65879)
+-- Name: Group; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."Group" (
+    group_id integer NOT NULL,
+    title character varying(255) NOT NULL,
+    max_students integer NOT NULL,
+    status character varying(20) NOT NULL,
+    course_id integer NOT NULL,
+    CONSTRAINT group_status_check CHECK (((status)::text = ANY (ARRAY[('формируется'::character varying)::text, ('активна'::character varying)::text, ('в архиве'::character varying)::text])))
+);
+
+
+ALTER TABLE public."Group" OWNER TO postgres;
+
+--
+-- TOC entry 224 (class 1259 OID 65883)
+-- Name: Group_group_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."Group_group_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."Group_group_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5028 (class 0 OID 0)
+-- Dependencies: 224
+-- Name: Group_group_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."Group_group_id_seq" OWNED BY public."Group".group_id;
+
+
+--
+-- TOC entry 225 (class 1259 OID 65884)
+-- Name: Lesson; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."Lesson" (
+    lesson_id integer NOT NULL,
+    status character varying(20) NOT NULL,
+    teacher_id integer NOT NULL,
+    schedule_id integer NOT NULL,
+    "time" character varying(255),
+    date character varying(255),
+    CONSTRAINT lesson_status_check CHECK (((status)::text = ANY (ARRAY[('Запланировано'::character varying)::text, ('Проведено'::character varying)::text, ('Отменено'::character varying)::text])))
+);
+
+
+ALTER TABLE public."Lesson" OWNER TO postgres;
+
+--
+-- TOC entry 250 (class 1259 OID 91429)
+-- Name: LessonGenLog; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."LessonGenLog" (
+    log_id integer NOT NULL,
+    group_id integer NOT NULL,
+    generated_at timestamp without time zone DEFAULT now(),
+    generated_by character varying(20) NOT NULL,
+    week_starting date NOT NULL,
+    CONSTRAINT "LessonGenLog_generated_by_check" CHECK (((generated_by)::text = ANY ((ARRAY['система'::character varying, 'менеджер'::character varying])::text[])))
+);
+
+
+ALTER TABLE public."LessonGenLog" OWNER TO postgres;
+
+--
+-- TOC entry 249 (class 1259 OID 91428)
+-- Name: LessonGenLog_log_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."LessonGenLog_log_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."LessonGenLog_log_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5029 (class 0 OID 0)
+-- Dependencies: 249
+-- Name: LessonGenLog_log_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."LessonGenLog_log_id_seq" OWNED BY public."LessonGenLog".log_id;
+
+
+--
+-- TOC entry 226 (class 1259 OID 65890)
+-- Name: Lesson_lesson_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."Lesson_lesson_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."Lesson_lesson_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5030 (class 0 OID 0)
+-- Dependencies: 226
+-- Name: Lesson_lesson_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."Lesson_lesson_id_seq" OWNED BY public."Lesson".lesson_id;
+
+
+--
+-- TOC entry 227 (class 1259 OID 65891)
+-- Name: ManagerCredential; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."ManagerCredential" (
+    credential_id integer NOT NULL,
+    user_id integer NOT NULL,
+    password_hash text NOT NULL,
+    created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
+    updated_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+
+ALTER TABLE public."ManagerCredential" OWNER TO postgres;
+
+--
+-- TOC entry 228 (class 1259 OID 65898)
+-- Name: ManagerCredential_credential_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."ManagerCredential_credential_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."ManagerCredential_credential_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5031 (class 0 OID 0)
+-- Dependencies: 228
+-- Name: ManagerCredential_credential_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."ManagerCredential_credential_id_seq" OWNED BY public."ManagerCredential".credential_id;
+
+
+--
+-- TOC entry 229 (class 1259 OID 65899)
+-- Name: ProofDocument; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."ProofDocument" (
+    document_id integer NOT NULL,
+    file_url character varying(255) NOT NULL,
+    status character varying(20) NOT NULL,
+    booking_id integer NOT NULL,
+    CONSTRAINT proofdocument_status_check CHECK (((status)::text = ANY (ARRAY[('На рассмотрении'::character varying)::text, ('Одобрено'::character varying)::text, ('Отклонено'::character varying)::text])))
+);
+
+
+ALTER TABLE public."ProofDocument" OWNER TO postgres;
+
+--
+-- TOC entry 230 (class 1259 OID 65903)
+-- Name: ProofDocument_document_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."ProofDocument_document_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."ProofDocument_document_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5032 (class 0 OID 0)
+-- Dependencies: 230
+-- Name: ProofDocument_document_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."ProofDocument_document_id_seq" OWNED BY public."ProofDocument".document_id;
+
+
+--
+-- TOC entry 231 (class 1259 OID 65904)
+-- Name: Role_role_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."Role_role_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."Role_role_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 232 (class 1259 OID 65905)
+-- Name: Role; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."Role" (
+    role_id integer DEFAULT nextval('public."Role_role_id_seq"'::regclass) NOT NULL,
+    name character varying(50) NOT NULL
+);
+
+
+ALTER TABLE public."Role" OWNER TO postgres;
+
+--
+-- TOC entry 233 (class 1259 OID 65909)
+-- Name: Schedule; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."Schedule" (
+    schedule_id integer NOT NULL,
+    day_of_week integer NOT NULL,
+    lesson_type character varying(20) NOT NULL,
+    teacher_id integer NOT NULL,
+    group_id integer NOT NULL,
+    start_time character varying(255) NOT NULL,
+    active character varying(20) DEFAULT 'активно'::character varying NOT NULL,
+    lesson_topic character varying(255),
+    dependence integer,
+    CONSTRAINT schedule_active_check CHECK (((active)::text = ANY ((ARRAY['активно'::character varying, 'неактивно'::character varying])::text[]))),
+    CONSTRAINT schedule_lesson_type_check CHECK (((lesson_type)::text = ANY (ARRAY[('Основное'::character varying)::text, ('Резервное'::character varying)::text])))
+);
+
+
+ALTER TABLE public."Schedule" OWNER TO postgres;
+
+--
+-- TOC entry 234 (class 1259 OID 65913)
+-- Name: Schedule_schedule_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."Schedule_schedule_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."Schedule_schedule_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5033 (class 0 OID 0)
+-- Dependencies: 234
+-- Name: Schedule_schedule_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."Schedule_schedule_id_seq" OWNED BY public."Schedule".schedule_id;
+
+
+--
+-- TOC entry 235 (class 1259 OID 65914)
+-- Name: StudentBalance; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."StudentBalance" (
+    balance_id integer NOT NULL,
+    user_id integer NOT NULL,
+    course_id integer NOT NULL,
+    paid_until date,
+    lessons_count integer DEFAULT 0 NOT NULL
+);
+
+
+ALTER TABLE public."StudentBalance" OWNER TO postgres;
+
+--
+-- TOC entry 236 (class 1259 OID 65918)
+-- Name: StudentBalance_balance_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."StudentBalance_balance_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."StudentBalance_balance_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5034 (class 0 OID 0)
+-- Dependencies: 236
+-- Name: StudentBalance_balance_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."StudentBalance_balance_id_seq" OWNED BY public."StudentBalance".balance_id;
+
+
+--
+-- TOC entry 237 (class 1259 OID 65919)
+-- Name: StudentParent; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."StudentParent" (
+    student_parent_id integer NOT NULL,
+    student_id integer NOT NULL,
+    parent_id integer NOT NULL,
+    relationship_type character varying(50) DEFAULT 'родитель'::character varying,
+    is_active character varying
+);
+
+
+ALTER TABLE public."StudentParent" OWNER TO postgres;
+
+--
+-- TOC entry 238 (class 1259 OID 65925)
+-- Name: StudentParent_student_parent_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."StudentParent_student_parent_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."StudentParent_student_parent_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5035 (class 0 OID 0)
+-- Dependencies: 238
+-- Name: StudentParent_student_parent_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."StudentParent_student_parent_id_seq" OWNED BY public."StudentParent".student_parent_id;
+
+
+--
+-- TOC entry 239 (class 1259 OID 65926)
+-- Name: Task_task_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."Task_task_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."Task_task_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 240 (class 1259 OID 65927)
+-- Name: Task; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."Task" (
+    task_id integer DEFAULT nextval('public."Task_task_id_seq"'::regclass) NOT NULL,
+    task_type character varying(255) NOT NULL,
+    status character varying(50) NOT NULL,
+    telegram_message_id integer NOT NULL,
+    related_entity_id integer NOT NULL,
+    manager_id integer
+);
+
+
+ALTER TABLE public."Task" OWNER TO postgres;
+
+--
+-- TOC entry 241 (class 1259 OID 65931)
+-- Name: TeacherGroup; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."TeacherGroup" (
+    teacher_group_id integer NOT NULL,
+    teacher_id integer NOT NULL,
+    group_id integer NOT NULL,
+    is_active character varying(50) DEFAULT 'активен'::character varying
+);
+
+
+ALTER TABLE public."TeacherGroup" OWNER TO postgres;
+
+--
+-- TOC entry 242 (class 1259 OID 65935)
+-- Name: TeacherGroup_teacher_group_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."TeacherGroup_teacher_group_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."TeacherGroup_teacher_group_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5036 (class 0 OID 0)
+-- Dependencies: 242
+-- Name: TeacherGroup_teacher_group_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."TeacherGroup_teacher_group_id_seq" OWNED BY public."TeacherGroup".teacher_group_id;
+
+
+--
+-- TOC entry 243 (class 1259 OID 65936)
+-- Name: User; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public."User" (
+    user_id integer NOT NULL,
+    first_name character varying(255) NOT NULL,
+    second_name character varying(255) NOT NULL,
+    last_name character varying(255) NOT NULL,
+    email character varying(255),
+    phone_number character varying(20),
+    telegram_user_id bigint,
+    telegram_username character varying(255),
+    role_id integer,
+    is_active character varying(10) DEFAULT 'активен'::character varying NOT NULL
+);
+
+
+ALTER TABLE public."User" OWNER TO postgres;
+
+--
+-- TOC entry 244 (class 1259 OID 65941)
+-- Name: User_user_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public."User_user_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public."User_user_id_seq" OWNER TO postgres;
+
+--
+-- TOC entry 5037 (class 0 OID 0)
+-- Dependencies: 244
+-- Name: User_user_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public."User_user_id_seq" OWNED BY public."User".user_id;
+
+
+--
+-- TOC entry 245 (class 1259 OID 65942)
+-- Name: bonuslog; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.bonuslog (
+    bonuslog_id integer NOT NULL,
+    user_id integer NOT NULL,
+    course_id integer NOT NULL,
+    added_bonus integer NOT NULL,
+    total_bonus integer NOT NULL,
+    added_at timestamp without time zone DEFAULT now(),
+    reason character varying(100) DEFAULT 'Еженедельное начисление'::character varying
+);
+
+
+ALTER TABLE public.bonuslog OWNER TO postgres;
+
+--
+-- TOC entry 246 (class 1259 OID 65947)
+-- Name: bonuslog_bonuslog_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public.bonuslog_bonuslog_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public.bonuslog_bonuslog_id_seq OWNER TO postgres;
+
+--
+-- TOC entry 5038 (class 0 OID 0)
+-- Dependencies: 246
+-- Name: bonuslog_bonuslog_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public.bonuslog_bonuslog_id_seq OWNED BY public.bonuslog.bonuslog_id;
+
+
+--
+-- TOC entry 247 (class 1259 OID 65948)
+-- Name: user_group; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.user_group (
+    user_group_id integer NOT NULL,
+    user_id integer NOT NULL,
+    group_id integer NOT NULL
+);
+
+
+ALTER TABLE public.user_group OWNER TO postgres;
+
+--
+-- TOC entry 248 (class 1259 OID 65951)
+-- Name: user_group_user_group_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public.user_group_user_group_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public.user_group_user_group_id_seq OWNER TO postgres;
+
+--
+-- TOC entry 5039 (class 0 OID 0)
+-- Dependencies: 248
+-- Name: user_group_user_group_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public.user_group_user_group_id_seq OWNED BY public.user_group.user_group_id;
+
+
+--
+-- TOC entry 4724 (class 2604 OID 65952)
+-- Name: Attendance attendance_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Attendance" ALTER COLUMN attendance_id SET DEFAULT nextval('public."Attendance_attendance_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4725 (class 2604 OID 65953)
+-- Name: Booking booking_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Booking" ALTER COLUMN booking_id SET DEFAULT nextval('public."Booking_booking_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4726 (class 2604 OID 65954)
+-- Name: Course course_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Course" ALTER COLUMN course_id SET DEFAULT nextval('public."Course_course_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4729 (class 2604 OID 65955)
+-- Name: Group group_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Group" ALTER COLUMN group_id SET DEFAULT nextval('public."Group_group_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4730 (class 2604 OID 65956)
+-- Name: Lesson lesson_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Lesson" ALTER COLUMN lesson_id SET DEFAULT nextval('public."Lesson_lesson_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4751 (class 2604 OID 91432)
+-- Name: LessonGenLog log_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."LessonGenLog" ALTER COLUMN log_id SET DEFAULT nextval('public."LessonGenLog_log_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4731 (class 2604 OID 65957)
+-- Name: ManagerCredential credential_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."ManagerCredential" ALTER COLUMN credential_id SET DEFAULT nextval('public."ManagerCredential_credential_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4734 (class 2604 OID 65958)
+-- Name: ProofDocument document_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."ProofDocument" ALTER COLUMN document_id SET DEFAULT nextval('public."ProofDocument_document_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4736 (class 2604 OID 65959)
+-- Name: Schedule schedule_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Schedule" ALTER COLUMN schedule_id SET DEFAULT nextval('public."Schedule_schedule_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4738 (class 2604 OID 65960)
+-- Name: StudentBalance balance_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."StudentBalance" ALTER COLUMN balance_id SET DEFAULT nextval('public."StudentBalance_balance_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4740 (class 2604 OID 65961)
+-- Name: StudentParent student_parent_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."StudentParent" ALTER COLUMN student_parent_id SET DEFAULT nextval('public."StudentParent_student_parent_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4743 (class 2604 OID 65962)
+-- Name: TeacherGroup teacher_group_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."TeacherGroup" ALTER COLUMN teacher_group_id SET DEFAULT nextval('public."TeacherGroup_teacher_group_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4745 (class 2604 OID 65963)
+-- Name: User user_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."User" ALTER COLUMN user_id SET DEFAULT nextval('public."User_user_id_seq"'::regclass);
+
+
+--
+-- TOC entry 4747 (class 2604 OID 65964)
+-- Name: bonuslog bonuslog_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.bonuslog ALTER COLUMN bonuslog_id SET DEFAULT nextval('public.bonuslog_bonuslog_id_seq'::regclass);
+
+
+--
+-- TOC entry 4750 (class 2604 OID 65965)
+-- Name: user_group user_group_id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.user_group ALTER COLUMN user_group_id SET DEFAULT nextval('public.user_group_user_group_id_seq'::regclass);
+
+
+--
+-- TOC entry 4986 (class 0 OID 65859)
+-- Dependencies: 217
+-- Data for Name: Attendance; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."Attendance" (attendance_id, student_id, lesson_id, status, comment) FROM stdin;
+\.
+
+
+--
+-- TOC entry 4988 (class 0 OID 65864)
+-- Dependencies: 219
+-- Data for Name: Booking; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."Booking" (booking_id, user_id, lesson_id, status) FROM stdin;
+\.
+
+
+--
+-- TOC entry 4990 (class 0 OID 65868)
+-- Dependencies: 221
+-- Data for Name: Course; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."Course" (course_id, title, description, status, duration, price, lessons_per_week) FROM stdin;
+\.
+
+
+--
+-- TOC entry 4992 (class 0 OID 65879)
+-- Dependencies: 223
+-- Data for Name: Group; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."Group" (group_id, title, max_students, status, course_id) FROM stdin;
+\.
+
+
+--
+-- TOC entry 4994 (class 0 OID 65884)
+-- Dependencies: 225
+-- Data for Name: Lesson; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."Lesson" (lesson_id, status, teacher_id, schedule_id, "time", date) FROM stdin;
+\.
+
+
+--
+-- TOC entry 5019 (class 0 OID 91429)
+-- Dependencies: 250
+-- Data for Name: LessonGenLog; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."LessonGenLog" (log_id, group_id, generated_at, generated_by, week_starting) FROM stdin;
+\.
+
+
+--
+-- TOC entry 4996 (class 0 OID 65891)
+-- Dependencies: 227
+-- Data for Name: ManagerCredential; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."ManagerCredential" (credential_id, user_id, password_hash, created_at, updated_at) FROM stdin;
+1	1	$2b$12$YplOW4g8.BV9qgG7TqdZ9ezlibeIiwi0L3o7G1hHvXvR56Tx8fT9G	2025-10-26 17:52:48.758106	2025-10-26 17:52:48.758106
+\.
+
+
+--
+-- TOC entry 4998 (class 0 OID 65899)
+-- Dependencies: 229
+-- Data for Name: ProofDocument; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."ProofDocument" (document_id, file_url, status, booking_id) FROM stdin;
+\.
+
+
+--
+-- TOC entry 5001 (class 0 OID 65905)
+-- Dependencies: 232
+-- Data for Name: Role; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."Role" (role_id, name) FROM stdin;
+1	Менеджер
+2	Родитель
+3	Ученик
+4	Учитель
+\.
+
+
+--
+-- TOC entry 5002 (class 0 OID 65909)
+-- Dependencies: 233
+-- Data for Name: Schedule; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."Schedule" (schedule_id, day_of_week, lesson_type, teacher_id, group_id, start_time, active, lesson_topic, dependence) FROM stdin;
+\.
+
+
+--
+-- TOC entry 5004 (class 0 OID 65914)
+-- Dependencies: 235
+-- Data for Name: StudentBalance; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."StudentBalance" (balance_id, user_id, course_id, paid_until, lessons_count) FROM stdin;
+\.
+
+
+--
+-- TOC entry 5006 (class 0 OID 65919)
+-- Dependencies: 237
+-- Data for Name: StudentParent; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."StudentParent" (student_parent_id, student_id, parent_id, relationship_type, is_active) FROM stdin;
+\.
+
+
+--
+-- TOC entry 5009 (class 0 OID 65927)
+-- Dependencies: 240
+-- Data for Name: Task; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."Task" (task_id, task_type, status, telegram_message_id, related_entity_id, manager_id) FROM stdin;
+\.
+
+
+--
+-- TOC entry 5010 (class 0 OID 65931)
+-- Dependencies: 241
+-- Data for Name: TeacherGroup; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."TeacherGroup" (teacher_group_id, teacher_id, group_id, is_active) FROM stdin;
+\.
+
+
+--
+-- TOC entry 5012 (class 0 OID 65936)
+-- Dependencies: 243
+-- Data for Name: User; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public."User" (user_id, first_name, second_name, last_name, email, phone_number, telegram_user_id, telegram_username, role_id, is_active) FROM stdin;
+1	он самый	да	менегер	manager@example.com	88001111111	323212322	manager_test	1	активен
+\.
+
+
+--
+-- TOC entry 5014 (class 0 OID 65942)
+-- Dependencies: 245
+-- Data for Name: bonuslog; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.bonuslog (bonuslog_id, user_id, course_id, added_bonus, total_bonus, added_at, reason) FROM stdin;
+\.
+
+
+--
+-- TOC entry 5016 (class 0 OID 65948)
+-- Dependencies: 247
+-- Data for Name: user_group; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.user_group (user_group_id, user_id, group_id) FROM stdin;
+\.
+
+
+--
+-- TOC entry 5040 (class 0 OID 0)
+-- Dependencies: 218
+-- Name: Attendance_attendance_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."Attendance_attendance_id_seq"', 1, false);
+
+
+--
+-- TOC entry 5041 (class 0 OID 0)
+-- Dependencies: 220
+-- Name: Booking_booking_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."Booking_booking_id_seq"', 1, false);
+
+
+--
+-- TOC entry 5042 (class 0 OID 0)
+-- Dependencies: 222
+-- Name: Course_course_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."Course_course_id_seq"', 1, false);
+
+
+--
+-- TOC entry 5043 (class 0 OID 0)
+-- Dependencies: 224
+-- Name: Group_group_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."Group_group_id_seq"', 1, false);
+
+
+--
+-- TOC entry 5044 (class 0 OID 0)
+-- Dependencies: 249
+-- Name: LessonGenLog_log_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."LessonGenLog_log_id_seq"', 1, false);
+
+
+--
+-- TOC entry 5045 (class 0 OID 0)
+-- Dependencies: 226
+-- Name: Lesson_lesson_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."Lesson_lesson_id_seq"', 1, false);
+
+
+--
+-- TOC entry 5046 (class 0 OID 0)
+-- Dependencies: 228
+-- Name: ManagerCredential_credential_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."ManagerCredential_credential_id_seq"', 1, false);
+
+
+--
+-- TOC entry 5047 (class 0 OID 0)
+-- Dependencies: 230
+-- Name: ProofDocument_document_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."ProofDocument_document_id_seq"', 1, false);
+
+
+--
+-- TOC entry 5048 (class 0 OID 0)
+-- Dependencies: 231
+-- Name: Role_role_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."Role_role_id_seq"', 6, true);
+
+
+--
+-- TOC entry 5049 (class 0 OID 0)
+-- Dependencies: 234
+-- Name: Schedule_schedule_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."Schedule_schedule_id_seq"', 1, false);
+
+
+--
+-- TOC entry 5050 (class 0 OID 0)
+-- Dependencies: 236
+-- Name: StudentBalance_balance_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."StudentBalance_balance_id_seq"', 1, false);
+
+
+--
+-- TOC entry 5051 (class 0 OID 0)
+-- Dependencies: 238
+-- Name: StudentParent_student_parent_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."StudentParent_student_parent_id_seq"', 1, false);
+
+
+--
+-- TOC entry 5052 (class 0 OID 0)
+-- Dependencies: 239
+-- Name: Task_task_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."Task_task_id_seq"', 3, true);
+
+
+--
+-- TOC entry 5053 (class 0 OID 0)
+-- Dependencies: 242
+-- Name: TeacherGroup_teacher_group_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."TeacherGroup_teacher_group_id_seq"', 1, false);
+
+
+--
+-- TOC entry 5054 (class 0 OID 0)
+-- Dependencies: 244
+-- Name: User_user_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public."User_user_id_seq"', 2, false);
+
+
+--
+-- TOC entry 5055 (class 0 OID 0)
+-- Dependencies: 246
+-- Name: bonuslog_bonuslog_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public.bonuslog_bonuslog_id_seq', 1, false);
+
+
+--
+-- TOC entry 5056 (class 0 OID 0)
+-- Dependencies: 248
+-- Name: user_group_user_group_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public.user_group_user_group_id_seq', 1, false);
+
+
+--
+-- TOC entry 4764 (class 2606 OID 65967)
+-- Name: Attendance Attendance_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Attendance"
+    ADD CONSTRAINT "Attendance_pkey" PRIMARY KEY (attendance_id);
+
+
+--
+-- TOC entry 4766 (class 2606 OID 65969)
+-- Name: Attendance Attendance_student_id_lesson_id_key; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Attendance"
+    ADD CONSTRAINT "Attendance_student_id_lesson_id_key" UNIQUE (student_id, lesson_id);
+
+
+--
+-- TOC entry 4768 (class 2606 OID 65971)
+-- Name: Booking Booking_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Booking"
+    ADD CONSTRAINT "Booking_pkey" PRIMARY KEY (booking_id);
+
+
+--
+-- TOC entry 4770 (class 2606 OID 65973)
+-- Name: Course Course_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Course"
+    ADD CONSTRAINT "Course_pkey" PRIMARY KEY (course_id);
+
+
+--
+-- TOC entry 4772 (class 2606 OID 65975)
+-- Name: Group Group_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Group"
+    ADD CONSTRAINT "Group_pkey" PRIMARY KEY (group_id);
+
+
+--
+-- TOC entry 4812 (class 2606 OID 91436)
+-- Name: LessonGenLog LessonGenLog_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."LessonGenLog"
+    ADD CONSTRAINT "LessonGenLog_pkey" PRIMARY KEY (log_id);
+
+
+--
+-- TOC entry 4774 (class 2606 OID 65977)
+-- Name: Lesson Lesson_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Lesson"
+    ADD CONSTRAINT "Lesson_pkey" PRIMARY KEY (lesson_id);
+
+
+--
+-- TOC entry 4778 (class 2606 OID 65979)
+-- Name: ManagerCredential ManagerCredential_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."ManagerCredential"
+    ADD CONSTRAINT "ManagerCredential_pkey" PRIMARY KEY (credential_id);
+
+
+--
+-- TOC entry 4780 (class 2606 OID 65981)
+-- Name: ManagerCredential ManagerCredential_user_id_key; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."ManagerCredential"
+    ADD CONSTRAINT "ManagerCredential_user_id_key" UNIQUE (user_id);
+
+
+--
+-- TOC entry 4782 (class 2606 OID 65983)
+-- Name: ProofDocument ProofDocument_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."ProofDocument"
+    ADD CONSTRAINT "ProofDocument_pkey" PRIMARY KEY (document_id);
+
+
+--
+-- TOC entry 4784 (class 2606 OID 65985)
+-- Name: Role Role_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Role"
+    ADD CONSTRAINT "Role_pkey" PRIMARY KEY (role_id);
+
+
+--
+-- TOC entry 4786 (class 2606 OID 65987)
+-- Name: Schedule Schedule_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Schedule"
+    ADD CONSTRAINT "Schedule_pkey" PRIMARY KEY (schedule_id);
+
+
+--
+-- TOC entry 4788 (class 2606 OID 65989)
+-- Name: StudentBalance StudentBalance_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."StudentBalance"
+    ADD CONSTRAINT "StudentBalance_pkey" PRIMARY KEY (balance_id);
+
+
+--
+-- TOC entry 4790 (class 2606 OID 65991)
+-- Name: StudentParent StudentParent_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."StudentParent"
+    ADD CONSTRAINT "StudentParent_pkey" PRIMARY KEY (student_parent_id);
+
+
+--
+-- TOC entry 4792 (class 2606 OID 65993)
+-- Name: StudentParent StudentParent_student_id_parent_id_key; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."StudentParent"
+    ADD CONSTRAINT "StudentParent_student_id_parent_id_key" UNIQUE (student_id, parent_id);
+
+
+--
+-- TOC entry 4794 (class 2606 OID 65995)
+-- Name: Task Task_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Task"
+    ADD CONSTRAINT "Task_pkey" PRIMARY KEY (task_id);
+
+
+--
+-- TOC entry 4796 (class 2606 OID 65997)
+-- Name: TeacherGroup TeacherGroup_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."TeacherGroup"
+    ADD CONSTRAINT "TeacherGroup_pkey" PRIMARY KEY (teacher_group_id);
+
+
+--
+-- TOC entry 4798 (class 2606 OID 65999)
+-- Name: TeacherGroup TeacherGroup_teacher_id_group_id_key; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."TeacherGroup"
+    ADD CONSTRAINT "TeacherGroup_teacher_id_group_id_key" UNIQUE (teacher_id, group_id);
+
+
+--
+-- TOC entry 4800 (class 2606 OID 66001)
+-- Name: User User_email_key; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."User"
+    ADD CONSTRAINT "User_email_key" UNIQUE (email);
+
+
+--
+-- TOC entry 4802 (class 2606 OID 66003)
+-- Name: User User_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."User"
+    ADD CONSTRAINT "User_pkey" PRIMARY KEY (user_id);
+
+
+--
+-- TOC entry 4804 (class 2606 OID 66005)
+-- Name: User User_telegram_user_id_key; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."User"
+    ADD CONSTRAINT "User_telegram_user_id_key" UNIQUE (telegram_user_id);
+
+
+--
+-- TOC entry 4806 (class 2606 OID 66007)
+-- Name: bonuslog bonuslog_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.bonuslog
+    ADD CONSTRAINT bonuslog_pkey PRIMARY KEY (bonuslog_id);
+
+
+--
+-- TOC entry 4776 (class 2606 OID 66009)
+-- Name: Lesson lesson_unique_datetime_teacher; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Lesson"
+    ADD CONSTRAINT lesson_unique_datetime_teacher UNIQUE (date, "time", teacher_id);
+
+
+--
+-- TOC entry 4808 (class 2606 OID 66011)
+-- Name: user_group user_group_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.user_group
+    ADD CONSTRAINT user_group_pkey PRIMARY KEY (user_group_id);
+
+
+--
+-- TOC entry 4810 (class 2606 OID 66013)
+-- Name: user_group user_group_user_id_group_id_key; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.user_group
+    ADD CONSTRAINT user_group_user_id_group_id_key UNIQUE (user_id, group_id);
+
+
+--
+-- TOC entry 4813 (class 1259 OID 91442)
+-- Name: idx_lesson_gen_log_group_week; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE UNIQUE INDEX idx_lesson_gen_log_group_week ON public."LessonGenLog" USING btree (group_id, week_starting);
+
+
+--
+-- TOC entry 4840 (class 2620 OID 66014)
+-- Name: user_group trg_check_group_capacity; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE CONSTRAINT TRIGGER trg_check_group_capacity AFTER INSERT OR DELETE ON public.user_group NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION public.check_group_capacity();
+
+
+--
+-- TOC entry 4838 (class 2620 OID 74987)
+-- Name: Schedule trg_check_schedule_dependence; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_check_schedule_dependence BEFORE INSERT OR UPDATE OF dependence ON public."Schedule" FOR EACH ROW EXECUTE FUNCTION public.check_schedule_dependence();
+
+
+--
+-- TOC entry 4839 (class 2620 OID 99573)
+-- Name: TeacherGroup trg_prevent_teacher_group_modification; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_prevent_teacher_group_modification BEFORE DELETE OR UPDATE ON public."TeacherGroup" FOR EACH ROW EXECUTE FUNCTION public.prevent_teacher_group_modification();
+
+
+--
+-- TOC entry 4814 (class 2606 OID 99574)
+-- Name: Attendance Attendance_lesson_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Attendance"
+    ADD CONSTRAINT "Attendance_lesson_id_fkey" FOREIGN KEY (lesson_id) REFERENCES public."Lesson"(lesson_id) ON DELETE CASCADE;
+
+
+--
+-- TOC entry 4815 (class 2606 OID 99579)
+-- Name: Attendance Attendance_student_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Attendance"
+    ADD CONSTRAINT "Attendance_student_id_fkey" FOREIGN KEY (student_id) REFERENCES public."User"(user_id) ON DELETE CASCADE;
+
+
+--
+-- TOC entry 4816 (class 2606 OID 66027)
+-- Name: Booking Booking_fk_lesson_id; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Booking"
+    ADD CONSTRAINT "Booking_fk_lesson_id" FOREIGN KEY (lesson_id) REFERENCES public."Lesson"(lesson_id);
+
+
+--
+-- TOC entry 4817 (class 2606 OID 66032)
+-- Name: Booking Booking_fk_user_id; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Booking"
+    ADD CONSTRAINT "Booking_fk_user_id" FOREIGN KEY (user_id) REFERENCES public."User"(user_id);
+
+
+--
+-- TOC entry 4818 (class 2606 OID 66037)
+-- Name: Group Group_fk_course_id; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Group"
+    ADD CONSTRAINT "Group_fk_course_id" FOREIGN KEY (course_id) REFERENCES public."Course"(course_id);
+
+
+--
+-- TOC entry 4837 (class 2606 OID 99584)
+-- Name: LessonGenLog LessonGenLog_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."LessonGenLog"
+    ADD CONSTRAINT "LessonGenLog_group_id_fkey" FOREIGN KEY (group_id) REFERENCES public."Group"(group_id) ON DELETE CASCADE;
+
+
+--
+-- TOC entry 4819 (class 2606 OID 66042)
+-- Name: Lesson Lesson_fk_schedule_id; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Lesson"
+    ADD CONSTRAINT "Lesson_fk_schedule_id" FOREIGN KEY (schedule_id) REFERENCES public."Schedule"(schedule_id);
+
+
+--
+-- TOC entry 4820 (class 2606 OID 66047)
+-- Name: Lesson Lesson_fk_teacher_id; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Lesson"
+    ADD CONSTRAINT "Lesson_fk_teacher_id" FOREIGN KEY (teacher_id) REFERENCES public."User"(user_id);
+
+
+--
+-- TOC entry 4821 (class 2606 OID 66052)
+-- Name: ManagerCredential ManagerCredential_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."ManagerCredential"
+    ADD CONSTRAINT "ManagerCredential_user_id_fkey" FOREIGN KEY (user_id) REFERENCES public."User"(user_id) ON DELETE CASCADE;
+
+
+--
+-- TOC entry 4822 (class 2606 OID 66057)
+-- Name: ProofDocument ProofDocument_fk_booking_id; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."ProofDocument"
+    ADD CONSTRAINT "ProofDocument_fk_booking_id" FOREIGN KEY (booking_id) REFERENCES public."Booking"(booking_id);
+
+
+--
+-- TOC entry 4823 (class 2606 OID 66062)
+-- Name: Schedule Schedule_fk_group_id; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Schedule"
+    ADD CONSTRAINT "Schedule_fk_group_id" FOREIGN KEY (group_id) REFERENCES public."Group"(group_id);
+
+
+--
+-- TOC entry 4824 (class 2606 OID 66067)
+-- Name: Schedule Schedule_fk_teacher_id; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Schedule"
+    ADD CONSTRAINT "Schedule_fk_teacher_id" FOREIGN KEY (teacher_id) REFERENCES public."User"(user_id);
+
+
+--
+-- TOC entry 4825 (class 2606 OID 66072)
+-- Name: StudentBalance StudentBalance_fk_course_id; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."StudentBalance"
+    ADD CONSTRAINT "StudentBalance_fk_course_id" FOREIGN KEY (course_id) REFERENCES public."Course"(course_id);
+
+
+--
+-- TOC entry 4826 (class 2606 OID 66077)
+-- Name: StudentBalance StudentBalance_fk_user_id; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."StudentBalance"
+    ADD CONSTRAINT "StudentBalance_fk_user_id" FOREIGN KEY (user_id) REFERENCES public."User"(user_id);
+
+
+--
+-- TOC entry 4827 (class 2606 OID 66082)
+-- Name: StudentParent StudentParent_parent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."StudentParent"
+    ADD CONSTRAINT "StudentParent_parent_id_fkey" FOREIGN KEY (parent_id) REFERENCES public."User"(user_id) ON DELETE CASCADE;
+
+
+--
+-- TOC entry 4828 (class 2606 OID 66087)
+-- Name: StudentParent StudentParent_student_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."StudentParent"
+    ADD CONSTRAINT "StudentParent_student_id_fkey" FOREIGN KEY (student_id) REFERENCES public."User"(user_id) ON DELETE CASCADE;
+
+
+--
+-- TOC entry 4829 (class 2606 OID 66092)
+-- Name: Task Task_manager_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."Task"
+    ADD CONSTRAINT "Task_manager_id_fkey" FOREIGN KEY (manager_id) REFERENCES public."User"(user_id);
+
+
+--
+-- TOC entry 4830 (class 2606 OID 66097)
+-- Name: TeacherGroup TeacherGroup_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."TeacherGroup"
+    ADD CONSTRAINT "TeacherGroup_group_id_fkey" FOREIGN KEY (group_id) REFERENCES public."Group"(group_id) ON DELETE CASCADE;
+
+
+--
+-- TOC entry 4831 (class 2606 OID 66102)
+-- Name: TeacherGroup TeacherGroup_teacher_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."TeacherGroup"
+    ADD CONSTRAINT "TeacherGroup_teacher_id_fkey" FOREIGN KEY (teacher_id) REFERENCES public."User"(user_id) ON DELETE CASCADE;
+
+
+--
+-- TOC entry 4832 (class 2606 OID 66107)
+-- Name: User User_role_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public."User"
+    ADD CONSTRAINT "User_role_id_fkey" FOREIGN KEY (role_id) REFERENCES public."Role"(role_id);
+
+
+--
+-- TOC entry 4833 (class 2606 OID 66112)
+-- Name: bonuslog bonuslog_course_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.bonuslog
+    ADD CONSTRAINT bonuslog_course_id_fkey FOREIGN KEY (course_id) REFERENCES public."Course"(course_id) ON DELETE CASCADE;
+
+
+--
+-- TOC entry 4834 (class 2606 OID 66117)
+-- Name: bonuslog bonuslog_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.bonuslog
+    ADD CONSTRAINT bonuslog_user_id_fkey FOREIGN KEY (user_id) REFERENCES public."User"(user_id) ON DELETE CASCADE;
+
+
+--
+-- TOC entry 4835 (class 2606 OID 66122)
+-- Name: user_group user_group_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.user_group
+    ADD CONSTRAINT user_group_group_id_fkey FOREIGN KEY (group_id) REFERENCES public."Group"(group_id);
+
+
+--
+-- TOC entry 4836 (class 2606 OID 66127)
+-- Name: user_group user_group_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.user_group
+    ADD CONSTRAINT user_group_user_id_fkey FOREIGN KEY (user_id) REFERENCES public."User"(user_id);
+
+
+-- Completed on 2025-11-14 01:30:10
+
+--
+-- PostgreSQL database dump complete
+--
+
